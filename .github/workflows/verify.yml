@@ -1,0 +1,32 @@
+name: Verify and deliver QuoteWatch
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v
+      - run: docker compose up --build -d
+      - run: python smoke.py
+      - if: failure()
+        run: docker compose logs --tail 80
+      - if: always()
+        run: docker compose down -v
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: git archive --format=zip --prefix=QuoteWatch/ HEAD -o QuoteWatch.zip
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: QuoteWatch
+          path: QuoteWatch.zip
