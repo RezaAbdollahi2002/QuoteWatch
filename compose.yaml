@@ -18,6 +18,8 @@ services:
       BROKER: kafka:9092
       BIND: 0.0.0.0
       DB: /data/quotes.db
+      OLLAMA_URL: ${OLLAMA_URL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
     volumes:
       - quotes:/data
     ports:

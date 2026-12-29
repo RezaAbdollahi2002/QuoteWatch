@@ -14,27 +14,49 @@ em{background:coral}#feeds div{margin:18px 0 7px}progress{width:100%;height:10px
 details{border-top:1px solid #e4ebe5;padding:12px 0;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 #recent{margin-top:18px}#status{color:#16775f}#bad{color:#c74b24}
 @media(max-width:700px){main{grid-template-columns:1fr}article{padding:16px;min-width:135px}section{margin-bottom:12px}}
+.intel{margin-bottom:14px}.intel p{margin:12px 0 0;line-height:1.5}
+#signals{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;margin:16px 0}
+#signals div{padding:15px;border-radius:12px;background:#eef5f2;line-height:1.8}
+#signals .alert{background:#ffeadf}button:disabled{opacity:.5;cursor:wait}
+#scenario{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 18px}
+#scenario button[aria-pressed=true]{background:#d9f297;color:#173f36}
 </style>
 <header><b>◩ QuoteWatch</b><small id="status" aria-live="polite">Connecting</small></header>
-<section><div><h1>Quote quality</h1><p>Synthetic auto insurance · Last 60 seconds</p></div><button disabled id="action">Simulate unit error</button></section>
+<section><div><h1>Quote quality</h1><p>Synthetic auto insurance · Last 60 seconds</p></div></section><div id="scenario" aria-label="Partner feed simulation">
+<button disabled data-path="restore" data-mode="normal">Normal feed</button>
+<button disabled data-path="break" data-mode="error">Simulate unit error</button>
+<button disabled data-path="shift" data-mode="shift">Shift vehicle mix</button></div>
 <section><article><label>Quotes received</label><strong id="total">—</strong></article><article><label>Pass rate</label><strong id="rate">—</strong></article><article><label>Flagged quotes</label><strong id="bad">—</strong></article></section>
 <main><article><div class="row"><b>Quotes per second</b><small><span style="color:#16775f">● Passed</span>　<span style="color:#c74b24">● Flagged</span></small></div><div id="chart"></div><div class="row"><small>−60 s</small><small>Now</small></div></article>
 <article><b>Flagged by source</b><div id="feeds"></div></article></main>
+<article class="intel"><div class="row"><b>Distribution monitoring</b><button id="report">Investigate window</button></div>
+<p>Isolation Forest checks quotes that passed the rules. Weight drift is flagged at a KS distance of 0.30 after 40 weights per source.</p>
+<div id="signals"></div><p id="summary" role="status">Select Investigate window for a snapshot of the current feeds.</p></article>
 <article><div class="row"><b>Latest flagged quotes</b><small>Expand to inspect raw data</small></div><div id="recent"></div></article>
 <script>
 const el=id=>document.getElementById(id)
-let active=false
+const controls=document.querySelectorAll("#scenario button")
 async function refresh(){
  try{
  const d=await (await fetch('/stats')).json()
- active=d.incident
+
  const [n,e]=d.buckets.reduce(([n,e],[a,b])=>[n+a,e+b],[0,0])
  el('total').textContent=n
  el('bad').textContent=e
  el('rate').textContent=n?((1-e/n)*100).toFixed(1)+'%':'—'
  el('status').textContent=d.buckets.slice(-4).some(x=>x[0])?'● Kafka live':'Waiting for quotes'
- el('action').textContent=active?'Restore partner feed':'Simulate unit error'
- el('action').disabled=false
+ controls.forEach(btn=>{btn.disabled=false;btn.setAttribute("aria-pressed",String(btn.dataset.mode===d.mode))})
+ el('signals').replaceChildren()
+ for(const [name,f] of Object.entries(d.analysis)){
+   const tile=document.createElement("div")
+   const title=document.createElement("b")
+   title.textContent=name+(f.shifted?" · Drift":"")
+   if(f.shifted)tile.className="alert"
+   tile.append(title,document.createElement("br"),f.anomalies+" ML outliers",document.createElement("br"),
+     f.drift===null?"Collecting weights":"KS distance "+f.drift.toFixed(3))
+   if(f.example)tile.append(document.createElement("br"),"Example: "+f.example.weight_lb+" lb, "+f.example.year)
+   el("signals").append(tile)
+ }
  const max=Math.max(25,...d.buckets.map(x=>x[0]))
  el('chart').innerHTML=d.buckets.map(([a,b])=>'<i title="'+a+' quotes, '+b+' flagged" style="height:'+100*a/max+'%"><em style="height:'+100*b/(a||1)+'%"></em></i>').join('')
  el('feeds').innerHTML=Object.entries(d.feeds).map(([s,[a,b]])=>'<div class="row">'+s+'<b>'+b+' / '+a+'</b></div><progress value="'+b+'" max="'+(a||1)+'"></progress>').join('')
@@ -49,12 +71,26 @@ async function refresh(){
  item.append(title,code);list.append(item)
  }
  }
- }catch{el('status').textContent='Disconnected · retrying';el('action').disabled=true}
+ }catch{el('status').textContent='Disconnected · retrying';controls.forEach(btn=>btn.disabled=true)}
 }
-el('action').onclick=async()=>{
- try{const res=await fetch(active?'/restore':'/break',{method:'POST',headers:{'X-Demo':'1'}})
- if(!res.ok)throw Error()
- await refresh()}catch{alert('Could not change the feed. Please retry.')}
+const post=async path=>{
+ const r=await fetch('/'+path,{method:'POST',headers:{'X-Demo':'1'}})
+ if(!r.ok)throw Error()
+ return r
 }
-refresh();setInterval(refresh,1000)
+controls.forEach(btn=>btn.onclick=async()=>{
+ try{await post(btn.dataset.path);await refresh()}catch{alert("Could not change feed.")}
+})
+el("report").onclick=async()=>{
+ el("report").disabled=true
+ el("summary").textContent="Investigating…"
+ const stamp=new Date().toLocaleTimeString()
+ try{
+  const r=await (await post("report")).json()
+  el("summary").textContent=[stamp+" · "+r.summary,r.model?"AI hypothesis: "+r.model:r.warning].filter(Boolean).join(" ")
+ }catch{el("summary").textContent="Report unavailable. Please retry."}
+ finally{el("report").disabled=false}
+}
+async function tick(){await refresh();setTimeout(tick,1000)}
+tick()
 </script></html>

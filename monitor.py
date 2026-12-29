@@ -1,4 +1,5 @@
 """Local synthetic quote stream and data-quality console."""
+from intelligence import analyze, report, baseline
 import json
 import os
 import random
@@ -13,14 +14,16 @@ BROKER = os.getenv("BROKER", "localhost:9092")
 DB = os.getenv("DB", "quotes.db")
 TOPIC = "synthetic.quotes.v1"
 sources = ("Direct", "Agency", "Partner")
-incident = threading.Event()
+mode = "normal"
 
 
 def generate():
     source = random.choice(sources)
-    weight = random.randint(2200, 6400)
-    if source == "Partner" and incident.is_set():
+    weight = int(random.triangular(2200, 6400, 3900))
+    if source == "Partner" and mode == "error":
         weight *= 1000  # Simulate an accidental change of units.
+    elif source == "Partner" and mode == "shift":
+        weight = random.randint(8100, 9900)
     return dict(id=uuid.uuid4().hex, source=source, weight_lb=weight,
                 restraint=None if random.random() < .025 else random.choice(["manual", "automatic"]),
                 year=random.randint(1998, 2027))
@@ -65,18 +68,19 @@ def ingest(db, raw, position, now):
 
 def stats(db, now):
     start = now - 59
-    rows = db.execute("""SELECT ts,source,issue FROM events
+    rows = db.execute("""SELECT ts,source,issue,payload FROM events
                          WHERE ts BETWEEN ? AND ?""", (start, now)).fetchall()
     buckets = [[0, 0] for _ in range(60)]
     feeds = {s: [0, 0] for s in sources}
-    for ts, source, issue in rows:
+    for ts, source, issue, raw in rows:
         for counts in (buckets[ts-start], feeds.setdefault(source, [0, 0])):
             counts[0] += 1
             counts[1] += bool(issue)
     recent = db.execute("""SELECT source,issue,payload FROM events
         WHERE ts BETWEEN ? AND ? AND issue!='' ORDER BY ts DESC,rowid DESC LIMIT 8""",
                         (start, now)).fetchall()
-    return dict(buckets=buckets, feeds=feeds, recent=recent, incident=incident.is_set())
+    return dict(buckets=buckets, feeds=feeds, recent=recent, mode=mode,
+                analysis=analyze([r[1:] for r in rows], sources))
 
 
 def publish():
@@ -134,9 +138,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        if self.path not in ("/break", "/restore") or self.headers.get("X-Demo") != "1":
+        global mode
+        if self.path not in ("/break", "/restore", "/shift", "/report") or self.headers.get("X-Demo") != "1":
             return self.send_error(400)
-        (incident.set if self.path == "/break" else incident.clear)()
+        if self.path == "/report":
+            db = sqlite3.connect(DB)
+            try:
+                result = report(stats(db, int(time.time()))["analysis"])
+            finally:
+                db.close()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+            return
+        mode = {"/break":"error", "/shift":"shift", "/restore":"normal"}[self.path]
         self.send_response(204)
         self.end_headers()
 
@@ -157,6 +173,7 @@ if __name__ == "__main__":
                 break
             print("Waiting for Kafka", exc)
             time.sleep(2)
+    baseline()
     database = sqlite3.connect(DB)
     setup(database)
     database.close()
