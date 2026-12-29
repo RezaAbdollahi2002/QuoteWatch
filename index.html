@@ -1,0 +1,60 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QuoteWatch • Stream quality</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f5f0;color:#183934;font:15px system-ui;margin:auto;max-width:1080px;padding:3vw}
+header,section,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{padding-bottom:20px;border-bottom:1px solid #ced9d3;font-size:21px}small,label{font:12px monospace;letter-spacing:.06em;text-transform:uppercase}h1{font-size:clamp(30px,4vw,44px);letter-spacing:-.05em;margin-bottom:4px}p{color:#56706a;margin:0 0 24px}
+button{background:#173f36;color:white;border:none;border-radius:9px;padding:14px 18px;font-weight:bold;cursor:pointer}
+article{background:white;border:1px solid #dde3dc;padding:22px;border-radius:16px;flex:1;min-width:180px}
+strong{display:block;font-size:34px;letter-spacing:-.04em;margin-top:6px}
+main{display:grid;grid-template-columns:1.8fr 1fr;gap:14px;margin:14px 0}
+#chart{height:151px;display:flex;align-items:end;gap:2px;margin:18px 0 8px}
+i{flex:1;background:#2d9681;border-radius:3px 3px 0 0;display:flex;flex-direction:column-reverse}
+em{background:coral}#feeds div{margin:18px 0 7px}progress{width:100%;height:10px;accent-color:#eb734c}
+details{border-top:1px solid #e4ebe5;padding:12px 0;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#recent{margin-top:18px}#status{color:#16775f}#bad{color:#c74b24}
+@media(max-width:700px){main{grid-template-columns:1fr}article{padding:16px;min-width:135px}section{margin-bottom:12px}}
+</style>
+<header><b>◩ QuoteWatch</b><small id="status" aria-live="polite">Connecting</small></header>
+<section><div><h1>Quote quality</h1><p>Synthetic auto insurance · Last 60 seconds</p></div><button disabled id="action">Simulate unit error</button></section>
+<section><article><label>Quotes received</label><strong id="total">—</strong></article><article><label>Pass rate</label><strong id="rate">—</strong></article><article><label>Flagged quotes</label><strong id="bad">—</strong></article></section>
+<main><article><div class="row"><b>Quotes per second</b><small><span style="color:#16775f">● Passed</span>　<span style="color:#c74b24">● Flagged</span></small></div><div id="chart"></div><div class="row"><small>−60 s</small><small>Now</small></div></article>
+<article><b>Flagged by source</b><div id="feeds"></div></article></main>
+<article><div class="row"><b>Latest flagged quotes</b><small>Expand to inspect raw data</small></div><div id="recent"></div></article>
+<script>
+const el=id=>document.getElementById(id)
+let active=false
+async function refresh(){
+ try{
+ const d=await (await fetch('/stats')).json()
+ active=d.incident
+ const [n,e]=d.buckets.reduce(([n,e],[a,b])=>[n+a,e+b],[0,0])
+ el('total').textContent=n
+ el('bad').textContent=e
+ el('rate').textContent=n?((1-e/n)*100).toFixed(1)+'%':'—'
+ el('status').textContent=d.buckets.slice(-4).some(x=>x[0])?'● Kafka live':'Waiting for quotes'
+ el('action').textContent=active?'Restore partner feed':'Simulate unit error'
+ el('action').disabled=false
+ const max=Math.max(25,...d.buckets.map(x=>x[0]))
+ el('chart').innerHTML=d.buckets.map(([a,b])=>'<i title="'+a+' quotes, '+b+' flagged" style="height:'+100*a/max+'%"><em style="height:'+100*b/(a||1)+'%"></em></i>').join('')
+ el('feeds').innerHTML=Object.entries(d.feeds).map(([s,[a,b]])=>'<div class="row">'+s+'<b>'+b+' / '+a+'</b></div><progress value="'+b+'" max="'+(a||1)+'"></progress>').join('')
+ const list=el('recent')
+ if(!list.querySelector('details[open]')){
+ list.replaceChildren()
+ if(!d.recent.length)list.textContent='No flagged quotes in this window.'
+ for(const [source,error,raw] of d.recent){
+ const item=document.createElement('details'),title=document.createElement('summary'),code=document.createElement('pre')
+ title.textContent=source+' · '+error
+ code.textContent=raw
+ item.append(title,code);list.append(item)
+ }
+ }
+ }catch{el('status').textContent='Disconnected · retrying';el('action').disabled=true}
+}
+el('action').onclick=async()=>{
+ try{const res=await fetch(active?'/restore':'/break',{method:'POST',headers:{'X-Demo':'1'}})
+ if(!res.ok)throw Error()
+ await refresh()}catch{alert('Could not change the feed. Please retry.')}
+}
+refresh();setInterval(refresh,1000)
+</script></html>
